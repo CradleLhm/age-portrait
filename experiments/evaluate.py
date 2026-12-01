@@ -10,6 +10,25 @@ from model import TARGET_AGES, PortraitError, PortraitGenerator
 from model.inference import WEIGHTS_DIR, open_portrait
 
 
+def evaluate_case(generator, image, *, metrics=None, reference_image=None):
+    started = perf_counter()
+    try:
+        results = generator.generate_ages(image)
+    except PortraitError as exc:
+        return {"status": exc.code}
+    duration = perf_counter() - started
+    if list(results) != list(TARGET_AGES) or any(
+        result.size != (1024, 1024) or result.mode != "RGB" for result in results.values()
+    ):
+        return {"status": "INVALID_OUTPUT"}
+
+    case = {"status": "ok", "generate_seconds": duration}
+    if metrics is not None:
+        reference = image if reference_image is None else reference_image
+        case["source_face_found"], case["measurements"] = metrics.measure(reference, results)
+    return case
+
+
 def summarize(cases):
     successes = [case for case in cases if case["status"] == "ok"]
     durations = [case["generate_seconds"] for case in successes]
@@ -101,24 +120,13 @@ def main() -> None:
 
     cases = []
     for index, path in enumerate(paths, 1):
-        case = {"sample": index}
         try:
             image = open_portrait(path)
-            start = perf_counter()
-            results = generator.generate_ages(image)
-            duration = perf_counter() - start
         except PortraitError as exc:
-            case["status"] = exc.code
+            case = {"status": exc.code}
         else:
-            valid = list(results) == list(TARGET_AGES) and all(
-                result.size == (1024, 1024) and result.mode == "RGB" for result in results.values()
-            )
-            case["status"] = "ok" if valid else "INVALID_OUTPUT"
-            if valid:
-                case["generate_seconds"] = duration
-                if metrics is not None:
-                    case["source_face_found"], case["measurements"] = metrics.measure(image, results)
-        cases.append(case)
+            case = evaluate_case(generator, image, metrics=metrics)
+        cases.append({"sample": index, **case})
         print(f"{index}/{len(paths)} {case['status']}", flush=True)
 
     output = {

@@ -50,6 +50,7 @@ tmp/
 *.pickle
 *.npy
 *.npz
+/frontend/assets/portrait-*.webp
 
 # Keep course handouts local
 课件/

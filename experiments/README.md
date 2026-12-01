@@ -28,3 +28,11 @@ python -m experiments.evaluate data/portraits --output outputs/metrics.json --de
 - **年龄趋势**用独立年龄估计器计算每个目标的平均绝对误差，并统计同一张脸相邻目标年龄的估计值严格递增的比例。分数衡量估计器读到的表观年龄偏差。
 - **身份保持**用独立嵌入模型计算每张生成图与其输入之间的特征余弦相似度，并记录缺失值、均值及范围。检测或特征提取失败记为缺失。
 - **主观质量**由同意参与的评审者逐项给 1–5 分，统计身份相似、年龄变化可辨认度和自然程度。1 表示低，3 表示一般，5 表示高。记录评审人数和样本数，并保留代表性的成功与失败案例。
+
+## 同一人像的低亮度对照
+
+```powershell
+python -m experiments.robustness data/portraits --output outputs/brightness-robustness.json --device cuda --quality-metrics
+```
+
+默认比较原图和亮度系数 `0.35`、`0.12` 的图像。可用 `--brightness 0.5 0.25` 更换降亮度级别。命令会记录各条件的生成成功率和失败码。使用 `--quality-metrics` 时，还会比较全部条件都生成成功的样本，并对能够同时评分的同一目标输出做配对统计。身份相似度始终以同一张未降亮度原图为参照。结果 JSON 只含样本序号和各项指标。[低照度对照实测](低照度对照.md)

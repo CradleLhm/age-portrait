@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="上传一张单人人像，用 SAM 生成六个目标年龄的模拟人像。">
+  <meta name="theme-color" content="#111310">
+  <title>Age Portrait · 人像年龄变换</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#studio">跳到人像生成</a>
+  <header class="site-header" id="top">
+    <div class="frame nav-layout">
+      <a class="brand" href="#intro" aria-label="Age Portrait 首页">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Age Portrait</span>
+      </a>
+      <nav class="nav-links" aria-label="页面导航">
+        <a href="#studio">生成</a>
+        <a href="#example">效果示例</a>
+        <a href="#technology">模型原理</a>
+      </nav>
+      <a class="nav-action" href="#studio">开始体验</a>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" id="intro" aria-labelledby="hero-title">
+      <div class="frame hero-layout">
+        <div class="hero-copy">
+          <p class="eyebrow"><span class="line-mark" aria-hidden="true"></span> AI 人像年龄编辑</p>
+          <h1 id="hero-title">一张人像。<br><span>六段时间。</span></h1>
+          <p class="hero-description">从 15 岁到 65 岁，看见同一张脸在不同年龄的可能模样。</p>
+          <div class="hero-actions">
+            <a class="button button-accent" href="#studio">上传人像</a>
+            <a class="quiet-link" href="#example">查看效果示例 <span class="link-dot" aria-hidden="true"></span></a>
+          </div>
+        </div>
+
+        <figure class="hero-visual" aria-label="同一张合成人像在 25、45 和 65 岁的生成示例">
+          <div class="hero-portraits">
+            <div class="hero-plate plate-young">
+              <img src="assets/portrait-25.webp" width="880" height="880" alt="">
+              <span class="hero-age">25 <small>岁</small></span>
+            </div>
+            <div class="hero-plate plate-mid">
+              <img src="assets/portrait-45.webp" width="880" height="880" alt="" fetchpriority="high">
+              <span class="hero-age">45 <small>岁</small></span>
+            </div>
+            <div class="hero-plate plate-old">
+              <img src="assets/portrait-65.webp" width="880" height="880" alt="">
+              <span class="hero-age">65 <small>岁</small></span>
+            </div>
+          </div>
+          <figcaption class="hero-caption"><span></span>合成人像 · SAM 实测输出</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="studio section-pad" id="studio" aria-labelledby="studio-title">
+      <div class="frame">
+        <div class="section-heading studio-heading">
+          <p class="eyebrow">人像生成</p>
+          <h2 id="studio-title">把你的照片交给时间。</h2>
+          <p>上传一张清晰的单人人像，生成六张年龄模拟图。</p>
+        </div>
+
+        <div class="workspace-card" id="workspace">
+          <div class="upload-area" id="drop-zone">
+            <input class="visually-hidden" id="file-input" type="file" accept="image/jpeg,image/png,.jpg,.jpeg,.png" tabindex="-1" aria-label="选择人像照片">
+            <div class="drop-content" id="drop-content">
+              <span class="upload-symbol" aria-hidden="true"><i></i></span>
+              <p class="drop-title">把人像拖到这里</p>
+              <button class="button button-dark button-compact" type="button" id="choose-file">选择照片</button>
+              <p class="drop-meta">JPG 或 PNG · 最大 10 MB</p>
+            </div>
+            <div class="preview-content" id="preview-content" hidden>
+              <img id="upload-preview" alt="待生成的人像预览">
+              <button class="mini-button preview-change" id="replace-file" type="button">更换照片</button>
+            </div>
+          </div>
+
+          <div class="workspace-details">
+            <span class="workspace-kicker">目标年龄</span>
+            <ul class="age-list" aria-label="六个目标年龄">
+              <li>15 <span>岁</span></li><li>25 <span>岁</span></li><li>35 <span>岁</span></li>
+              <li>45 <span>岁</span></li><li>55 <span>岁</span></li><li>65 <span>岁</span></li>
+            </ul>
+            <p class="privacy-note">光线均匀的正脸更有助于保留原貌。请使用经本人同意的照片。生成文件会自动清理。</p>
+            <button id="generate-button" class="button button-dark generate-button" type="button" disabled>
+              <span id="generate-label">生成六张人像</span><span class="spinner" aria-hidden="true" hidden></span>
+            </button>
+            <p id="studio-status" class="status-note" role="status" aria-live="polite">选择照片后即可生成。</p>
+          </div>
+        </div>
+
+        <section class="results" id="results" aria-labelledby="results-title" hidden>
+          <div class="results-heading">
+            <div>
+              <h3 id="results-title" tabindex="-1">你的六个年龄</h3>
+              <p>点击人像查看大图。年龄标签表示生成目标。</p>
+            </div>
+            <a class="button button-dark button-compact" id="download-all" download>下载全部 ZIP</a>
+          </div>
+          <div class="results-grid" id="results-grid"></div>
+        </section>
+      </div>
+    </section>
+
+    <section class="example section-pad" id="example" aria-labelledby="example-title">
+      <div class="frame">
+        <div class="section-heading example-heading">
+          <p class="eyebrow">效果示例</p>
+          <h2 id="example-title">同一张脸，<br class="mobile-break">不止一种模样。</h2>
+          <p>切换目标年龄，对照原始人像与 SAM 的实测结果。</p>
+        </div>
+        <div class="example-shell" id="example-shell">
+          <div class="comparison">
+            <figure class="compare-image compare-source">
+              <img id="demo-original" src="assets/portrait-original.webp" width="281" height="280" alt="示例中的合成原始人像" loading="lazy">
+              <figcaption>原始人像</figcaption>
+            </figure>
+            <figure class="compare-image compare-generated">
+              <img id="demo-generated" src="assets/portrait-45.webp" width="880" height="880" alt="45 岁模拟人像" loading="lazy">
+              <figcaption id="demo-target" aria-live="polite">45 岁模拟</figcaption>
+            </figure>
+          </div>
+          <div class="example-controls" aria-label="选择示例的目标年龄">
+            <button type="button" data-age="15" aria-pressed="false">15</button>
+            <button type="button" data-age="25" aria-pressed="false">25</button>
+            <button type="button" data-age="35" aria-pressed="false">35</button>
+            <button type="button" data-age="45" aria-pressed="true">45</button>
+            <button type="button" data-age="55" aria-pressed="false">55</button>
+            <button type="button" data-age="65" aria-pressed="false">65</button>
+          </div>
+          <p id="example-missing" class="example-note" hidden>示例素材尚未安装。你仍可以上传照片，运行真实模型。</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="technology section-pad" id="technology" aria-labelledby="technology-title">
+      <div class="frame technology-layout">
+        <div>
+          <p class="eyebrow"><span class="line-mark" aria-hidden="true"></span> 模型原理</p>
+          <h2 id="technology-title">每一个年龄，<br>都从原图开始。</h2>
+        </div>
+        <div class="technology-detail">
+          <p>对齐人脸后，SAM 将原图编码到 StyleGAN2 的潜空间，并针对每个目标年龄单独生成人像。</p>
+          <dl class="metrics-list">
+            <div><dt>6</dt><dd>个目标年龄</dd></div>
+            <div><dt>1024<small> × </small>1024</dt><dd>每张输出的像素尺寸</dd></div>
+          </dl>
+          <p class="technology-note">结果用于模拟年龄外观。身份和年龄表现会随输入照片变化。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="frame footer-layout">
+      <a class="brand" href="#intro" aria-label="Age Portrait，回到页首">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Age Portrait</span>
+      </a>
+      <span>智能计算系统课程项目</span>
+    </div>
+  </footer>
+
+  <dialog id="image-dialog" class="image-dialog" aria-labelledby="image-dialog-title">
+    <div class="dialog-toolbar">
+      <h2 id="image-dialog-title">年龄模拟人像</h2>
+      <form method="dialog"><button type="submit" class="mini-button dialog-close" aria-label="关闭大图" autofocus>关闭</button></form>
+    </div>
+    <img id="dialog-image" alt="">
+    <div class="dialog-actions">
+      <button id="previous-result" type="button" class="mini-button">上一张</button>
+      <a id="download-current" class="mini-button" download>下载 PNG</a>
+      <button id="next-result" type="button" class="mini-button">下一张</button>
+    </div>
+  </dialog>
+</body>
+</html>
