@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>年龄相册 · 人像年龄变换</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="page-width wordmark">年龄相册</div>
+  </header>
+
+  <main class="page-width">
+    <div class="intro">
+      <h1>一张照片，<br class="mobile-break">六个年龄</h1>
+      <p>上传一张清晰的单人人像，预览从 15 岁到 65 岁的展示流程。</p>
+    </div>
+
+    <div class="workspace">
+      <section class="panel upload-panel" aria-labelledby="upload-title">
+        <div class="panel-heading">
+          <h2 id="upload-title">原图</h2>
+        </div>
+
+        <div id="drop-zone" class="drop-zone">
+          <div id="upload-empty" class="upload-empty">
+            <span class="upload-icon" aria-hidden="true"></span>
+            <p>拖放一张人像到这里</p>
+            <p id="image-requirements" class="muted">JPG 或 PNG，最大 10 MB</p>
+          </div>
+          <img id="original-image" class="original-image" alt="上传的人像预览" hidden>
+        </div>
+
+        <div class="file-summary" aria-live="polite">
+          <p id="file-name" hidden></p>
+          <p id="file-error" class="file-error" role="alert"></p>
+        </div>
+        <div class="upload-actions">
+          <input id="portrait-input" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" hidden>
+          <button id="choose-photo" class="button button-secondary" type="button" aria-describedby="image-requirements">选择照片</button>
+          <button id="remove-photo" class="button button-text" type="button" hidden>移除照片</button>
+        </div>
+        <button id="generate" class="button button-primary" type="button" disabled>生成预览</button>
+        <p class="privacy-note">照片只在当前浏览器中处理。</p>
+      </section>
+
+      <section class="panel results-panel" aria-labelledby="results-title">
+        <div class="panel-heading results-heading">
+          <h2 id="results-title">年龄结果</h2>
+          <span id="result-status" class="result-status" role="status">等待生成</span>
+        </div>
+        <p id="result-note" class="muted">当前版本使用原图作为占位，展示六个目标年龄的布局。</p>
+        <ol id="results" class="age-grid" aria-describedby="result-note"></ol>
+        <template id="age-card">
+          <li class="age-card">
+            <div class="result-image">
+              <span class="result-empty" aria-hidden="true"></span>
+              <img alt="" hidden>
+              <span class="placeholder-label" hidden>占位预览</span>
+            </div>
+            <p class="age-label"><strong></strong> 岁</p>
+          </li>
+        </template>
+      </section>
+    </div>
+    <noscript><p>请启用 JavaScript 后使用照片预览功能。</p></noscript>
+  </main>
+</body>
+</html>
