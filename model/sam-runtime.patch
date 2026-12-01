@@ -1,0 +1,206 @@
+diff --git a/models/encoders/psp_encoders.py b/models/encoders/psp_encoders.py
+index 06b7bc5..d50a054 100755
+--- a/models/encoders/psp_encoders.py
++++ b/models/encoders/psp_encoders.py
+@@ -4,8 +4,8 @@ import torch.nn.functional as F
+ from torch import nn
+ from torch.nn import Conv2d, BatchNorm2d, PReLU, Sequential, Module
+ 
+-from models.encoders.helpers import get_blocks, bottleneck_IR, bottleneck_IR_SE
+-from models.stylegan2.model import EqualLinear
++from .helpers import get_blocks, bottleneck_IR, bottleneck_IR_SE
++from ..stylegan2.model import EqualLinear
+ 
+ 
+ class GradualStyleBlock(Module):
+diff --git a/models/psp.py b/models/psp.py
+index ee9454b..1e3cbd0 100755
+--- a/models/psp.py
++++ b/models/psp.py
+@@ -8,14 +8,14 @@ import torch
+ from torch import nn
+ import math
+ 
+-from configs.paths_config import model_paths
+-from models.encoders import psp_encoders
+-from models.stylegan2.model import Generator
++from ..configs.paths_config import model_paths
++from .encoders import psp_encoders
++from .stylegan2.model import Generator
+ 
+ 
+ class pSp(nn.Module):
+ 
+-	def __init__(self, opts):
++	def __init__(self, opts, checkpoint=None):
+ 		super(pSp, self).__init__()
+ 		self.set_opts(opts)
+ 		self.n_styles = int(math.log(self.opts.output_size, 2)) * 2 - 2
+@@ -24,20 +24,22 @@ class pSp(nn.Module):
+ 		self.decoder = Generator(self.opts.output_size, 512, 8)
+ 		self.face_pool = torch.nn.AdaptiveAvgPool2d((256, 256))
+ 		# Load weights if needed
+-		self.load_weights()
++		self.load_weights(checkpoint)
+ 
+ 	def set_encoder(self):
+ 		return psp_encoders.GradualStyleEncoder(50, 'ir_se', self.n_styles, self.opts)
+ 
+-	def load_weights(self):
++	def load_weights(self, checkpoint=None):
+ 		if self.opts.checkpoint_path is not None:
+-			print(f'Loading SAM from checkpoint: {self.opts.checkpoint_path}')
+-			ckpt = torch.load(self.opts.checkpoint_path, map_location='cpu')
+-			self.encoder.load_state_dict(self.__get_keys(ckpt, 'encoder'), strict=False)
+-			self.decoder.load_state_dict(self.__get_keys(ckpt, 'decoder'), strict=True)
++			ckpt = checkpoint
++			if ckpt is None:
++				ckpt = torch.load(self.opts.checkpoint_path, map_location='cpu', weights_only=True)
++			assign = checkpoint is not None
++			self.encoder.load_state_dict(self.__get_keys(ckpt, 'encoder'), strict=assign, assign=assign)
++			self.decoder.load_state_dict(self.__get_keys(ckpt, 'decoder'), strict=True, assign=assign)
+ 			if self.opts.start_from_encoded_w_plus:
+ 				self.pretrained_encoder = self.__get_pretrained_psp_encoder()
+-				self.pretrained_encoder.load_state_dict(self.__get_keys(ckpt, 'pretrained_encoder'), strict=True)
++				self.pretrained_encoder.load_state_dict(self.__get_keys(ckpt, 'pretrained_encoder'), strict=True, assign=assign)
+ 			self.__load_latent_avg(ckpt)
+ 		else:
+ 			print('Loading encoders weights from irse50!')
+diff --git a/models/stylegan2/model.py b/models/stylegan2/model.py
+index 72a7a7a..daaceb0 100755
+--- a/models/stylegan2/model.py
++++ b/models/stylegan2/model.py
+@@ -4,7 +4,7 @@ import torch
+ from torch import nn
+ from torch.nn import functional as F
+ 
+-from models.stylegan2.op import FusedLeakyReLU, fused_leaky_relu, upfirdn2d
++from .op import FusedLeakyReLU, fused_leaky_relu, upfirdn2d
+ 
+ 
+ class PixelNorm(nn.Module):
+diff --git a/models/stylegan2/op/__init__.py b/models/stylegan2/op/__init__.py
+index d0918d9..5b239ac 100755
+--- a/models/stylegan2/op/__init__.py
++++ b/models/stylegan2/op/__init__.py
+@@ -1,2 +1 @@
+-from .fused_act import FusedLeakyReLU, fused_leaky_relu
+-from .upfirdn2d import upfirdn2d
++from .native import FusedLeakyReLU, fused_leaky_relu, upfirdn2d
+diff --git a/models/stylegan2/op/native.py b/models/stylegan2/op/native.py
+new file mode 100644
+index 0000000..709d9d1
+--- /dev/null
++++ b/models/stylegan2/op/native.py
+@@ -0,0 +1,40 @@
++"""StyleGAN2 inference operators using standard PyTorch on CUDA or CPU."""
++import math
++
++import torch
++from torch import nn
++from torch.nn import functional as F
++
++
++def fused_leaky_relu(input, bias, negative_slope=0.2, scale=math.sqrt(2)):
++    if bias is not None:
++        input = input + bias.reshape(1, -1, *([1] * (input.ndim - 2)))
++    return F.leaky_relu(input, negative_slope) * scale
++
++
++class FusedLeakyReLU(nn.Module):
++    def __init__(self, channel, negative_slope=0.2, scale=math.sqrt(2)):
++        super().__init__()
++        self.bias = nn.Parameter(torch.zeros(channel))
++        self.negative_slope = negative_slope
++        self.scale = scale
++
++    def forward(self, input):
++        return fused_leaky_relu(input, self.bias, self.negative_slope, self.scale)
++
++
++def upfirdn2d(input, kernel, up=1, down=1, pad=(0, 0)):
++    batch, channels, height, width = input.shape
++    if up > 1:
++        # Insert zeros between consecutive samples on each spatial axis.
++        input = input.reshape(batch, channels, height, 1, width, 1)
++        input = F.pad(input, (0, up - 1, 0, 0, 0, up - 1))
++        input = input.reshape(batch, channels, height * up, width * up)
++
++    first, last = pad
++    input = F.pad(input, (first, last, first, last))
++    kernel = kernel.flip((0, 1)).reshape(1, 1, *kernel.shape)
++    padded_height, padded_width = input.shape[-2:]
++    # Limit the convolution workspace for large feature maps.
++    filtered = F.conv2d(input.reshape(-1, 1, padded_height, padded_width), kernel, stride=down)
++    return filtered.reshape(batch, channels, *filtered.shape[-2:])
+diff --git a/scripts/align_all_parallel.py b/scripts/align_all_parallel.py
+index 9fff4e6..bd0ae3e 100644
+--- a/scripts/align_all_parallel.py
++++ b/scripts/align_all_parallel.py
+@@ -25,7 +25,7 @@ import dlib
+ import multiprocessing as mp
+ import math
+ 
+-from configs.paths_config import model_paths
++from ..configs.paths_config import model_paths
+ SHAPE_PREDICTOR_PATH = model_paths["shape_predictor"]
+ 
+ 
+@@ -60,8 +60,11 @@ def align_face(filepath, predictor):
+ 	:return: PIL Image
+ 	"""
+ 
+-	lm = get_landmark(filepath, predictor)
++	with PIL.Image.open(filepath) as source:
++		return align_landmarks(source.convert("RGB"), get_landmark(filepath, predictor))
+ 
++
++def align_landmarks(img, lm):
+ 	lm_chin = lm[0: 17]  # left-right
+ 	lm_eyebrow_left = lm[17: 22]  # left-right
+ 	lm_eyebrow_right = lm[22: 27]  # left-right
+@@ -91,9 +94,6 @@ def align_face(filepath, predictor):
+ 	quad = np.stack([c - x - y, c - x + y, c + x + y, c + x - y])
+ 	qsize = np.hypot(*x) * 2
+ 
+-	# read image
+-	img = PIL.Image.open(filepath).convert("RGB")
+-
+ 	output_size = 256
+ 	transform_size = 256
+ 	enable_padding = True
+@@ -102,7 +102,7 @@ def align_face(filepath, predictor):
+ 	shrink = int(np.floor(qsize / output_size * 0.5))
+ 	if shrink > 1:
+ 		rsize = (int(np.rint(float(img.size[0]) / shrink)), int(np.rint(float(img.size[1]) / shrink)))
+-		img = img.resize(rsize, PIL.Image.ANTIALIAS)
++		img = img.resize(rsize, PIL.Image.Resampling.LANCZOS)
+ 		quad /= shrink
+ 		qsize /= shrink
+ 
+@@ -122,7 +122,7 @@ def align_face(filepath, predictor):
+ 	pad = (max(-pad[0] + border, 0), max(-pad[1] + border, 0), max(pad[2] - img.size[0] + border, 0),
+ 		   max(pad[3] - img.size[1] + border, 0))
+ 	if enable_padding and max(pad) > border - 4:
+-		pad = np.maximum(pad, int(np.rint(qsize * 0.3)))
++		pad = np.maximum(pad, max(1, int(np.rint(qsize * 0.3))))
+ 		img = np.pad(np.float32(img), ((pad[1], pad[3]), (pad[0], pad[2]), (0, 0)), 'reflect')
+ 		h, w, _ = img.shape
+ 		y, x, _ = np.ogrid[:h, :w, :1]
+@@ -131,13 +131,13 @@ def align_face(filepath, predictor):
+ 		blur = qsize * 0.02
+ 		img += (scipy.ndimage.gaussian_filter(img, [blur, blur, 0]) - img) * np.clip(mask * 3.0 + 1.0, 0.0, 1.0)
+ 		img += (np.median(img, axis=(0, 1)) - img) * np.clip(mask, 0.0, 1.0)
+-		img = PIL.Image.fromarray(np.uint8(np.clip(np.rint(img), 0, 255)), 'RGB')
++		img = PIL.Image.fromarray(np.uint8(np.clip(np.rint(img), 0, 255)))
+ 		quad += pad[:2]
+ 
+ 	# Transform.
+-	img = img.transform((transform_size, transform_size), PIL.Image.QUAD, (quad + 0.5).flatten(), PIL.Image.BILINEAR)
++	img = img.transform((transform_size, transform_size), PIL.Image.Transform.QUAD, (quad + 0.5).flatten(), PIL.Image.Resampling.BILINEAR)
+ 	if output_size < transform_size:
+-		img = img.resize((output_size, output_size), PIL.Image.ANTIALIAS)
++		img = img.resize((output_size, output_size), PIL.Image.Resampling.LANCZOS)
+ 
+ 	# Save aligned image.
+ 	return img
