@@ -1,0 +1,55 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Frontend dependencies and builds
+node_modules/
+dist/
+build/
+coverage/
+
+# Local secrets and editor state
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Data, private portraits, weights, and runtime results
+data/
+datasets/
+uploads/
+outputs/
+results/
+weights/
+checkpoints/
+cache/
+tmp/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+*.h5
+*.hdf5
+*.pkl
+*.pickle
+*.npy
+*.npz
+
+# Keep course handouts local
+课件/
