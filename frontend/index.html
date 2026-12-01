@@ -44,7 +44,8 @@
           <button id="remove-photo" class="button button-text" type="button" hidden>移除照片</button>
         </div>
         <button id="generate" class="button button-primary" type="button" disabled>生成预览</button>
-        <p class="privacy-note">照片只在当前浏览器中处理。</p>
+        <p id="generation-error" class="file-error generation-error" role="alert"></p>
+        <p class="privacy-note">照片发送到本机服务处理，预览会自动过期。</p>
       </section>
 
       <section class="panel results-panel" aria-labelledby="results-title">
