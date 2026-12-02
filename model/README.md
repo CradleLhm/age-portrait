@@ -28,6 +28,22 @@ Linux/macOS 虚拟环境的 Python 路径为 `.venv/bin/python`。CUDA 驱动可
 
 输出目录内将得到 `15.png`、`25.png`、`35.png`、`45.png`、`55.png`、`65.png`。`--debug` 用于本地查看具体异常。评估方法和样本记录见 [实验说明](../experiments/README.md)。
 
+## 推理模式
+
+| 模式 | 调用方式 |
+| --- | --- |
+| `baseline` | 每个年龄调用一次完整 SAM 前向，保留逐档基线 |
+| `cached`（默认） | 每个请求仅计算一次年龄无关的 RGB 基础编码，再逐档计算年龄条件并解码 |
+| `batched` | 复用 RGB 基础编码，按同一照片的年龄小批次执行条件编码和解码 |
+
+```powershell
+.venv\Scripts\python.exe -m model data/portrait.png --output-dir outputs/demo --mode batched --batch-size 2
+```
+
+`PortraitGenerator(mode="batched", batch_size=2)` 可直接选择模式。未传入构造参数时，可使用 `AGE_PORTRAIT_MODE` 和 `AGE_PORTRAIT_BATCH_SIZE` 配置。批大小取值 1–6，默认 2，仅在 `batched` 模式使用。每个请求的基础编码只供本次请求的年龄档复用。
+
+性能实验可将空字典作为 `timings` 参数传给 `generator.generate_ages()`，调用完成后读取对齐、基础编码、年龄编码、解码和输出转换各阶段的秒数。CUDA 网络阶段通过设备事件记录，输出转换测量涵盖像素转换和回读，CPU 模式通过墙钟记录。分段测量带有采集开销，适合与端到端耗时实验分开执行。
+
 ## B 部分调用方法
 
 ```python

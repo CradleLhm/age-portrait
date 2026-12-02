@@ -28,10 +28,13 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
-        worker.cancel()
+        store.stop()
         sweeper.cancel()
-        await asyncio.gather(worker, sweeper, return_exceptions=True)
-        store.close()
+        try:
+            await worker
+        finally:
+            await asyncio.gather(sweeper, return_exceptions=True)
+            store.close()
 
 
 app = FastAPI(title="Age Portrait", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -52,6 +55,7 @@ async def generate(request: Request) -> JSONResponse:
         return error(429, "QUEUE_FULL", "当前生成队列已满，请稍后再试。", **{"Retry-After": "3"})
 
     submitted = False
+    image = None
     try:
         image = await read_portrait(request)
         task_id = store.submit(image)
@@ -62,6 +66,8 @@ async def generate(request: Request) -> JSONResponse:
         return error(400, exc.code, exc.message)
     finally:
         if not submitted:
+            if image is not None:
+                image.close()
             store.release()
 
     return JSONResponse({"task_id": task_id, "status": "queued"}, 202, headers=PRIVATE_HEADERS)

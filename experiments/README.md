@@ -36,3 +36,37 @@ python -m experiments.robustness data/portraits --output outputs/brightness-robu
 ```
 
 默认比较原图和亮度系数 `0.35`、`0.12` 的图像。可用 `--brightness 0.5 0.25` 更换降亮度级别。命令会记录各条件的生成成功率和失败码。使用 `--quality-metrics` 时，还会比较全部条件都生成成功的样本，并对能够同时评分的同一目标输出做配对统计。身份相似度始终以同一张未降亮度原图为参照。结果 JSON 只含样本序号和各项指标。[低照度对照实测](低照度对照.md)
+
+## 六档推理消融
+
+```powershell
+python -m experiments.benchmark_inference data/portraits --output outputs/inference.json --device cuda --batch-size 2 --repeats 2 --profile-requests 5
+```
+
+依次比较 `baseline`、`cached`、`batched`。三个模式使用同样的排序输入、SAM 权重、目标年龄和固定解码噪声。预热后记录从 `generate_ages` 入口到六图返回的时延与峰值显存，CUDA 计时前后同步。计时范围包括人脸对齐和像素转换，文件解码、PNG 写盘、模型首次加载各自独立。分段计时在额外请求中采集。逐像素比较在内存进行，JSON 只记录样本序号和匿名数值。
+
+## HTTP 并发压测
+
+先启动被测服务。为隔离调度方式的影响，两次测量保持设备、模型模式、输入、队列上限和轮询间隔一致。
+
+```powershell
+$env:AGE_PORTRAIT_DEVICE = 'cuda'
+$env:AGE_PORTRAIT_MODE = 'cached'
+python -m backend --port 8767 --schedule serial
+```
+
+在另一个终端运行压测。`--image` 使用本地测试样例。
+
+```powershell
+python -m experiments.load_test --base-url http://127.0.0.1:8767 --image data/portrait.png --output outputs/load-serial.json --label serial-cached --concurrency 1 2 4 8 --rounds 6 --warmup 3
+```
+
+停止第一组服务，用 `--schedule pipeline` 启动第二组，另存 JSON。每轮同时提交指定数量的请求，全部得到终态或错误后开始下一轮。吞吐量按完成任务数除以各轮耗时总和，端到端延迟从 HTTP 提交到轮询读到完成，图片下载另行验证。记录 HTTP 429、失败、超时以及各阶段的 P50/P95。
+
+流水线回归测试用线程事件固定打包顺序，检查阶段重叠、交接背压和四任务上限。测试无需模型权重和 GPU。
+
+```powershell
+python -m unittest -v backend.test_tasks
+```
+
+参见 [RTX 4060 实测](性能优化实测.md) 和报告链接的匿名逐次记录。

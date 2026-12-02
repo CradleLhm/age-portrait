@@ -1,13 +1,20 @@
 import os
 from argparse import Namespace
 from collections.abc import Iterable
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Lock
+from time import perf_counter
 
 from PIL import Image, ImageOps
 
+from .profiling import StageTimings
+
 
 TARGET_AGES = (15, 25, 35, 45, 55, 65)
+INFERENCE_MODES = ("baseline", "cached", "batched")
+DEFAULT_INFERENCE_MODE = "cached"
+DEFAULT_BATCH_SIZE = 2
 WEIGHTS_DIR = Path(__file__).resolve().parent.parent / "weights"
 SAM_CHECKPOINT = "sam_ffhq_aging.pt"
 LANDMARK_MODEL = "shape_predictor_68_face_landmarks.dat"
@@ -58,9 +65,27 @@ def _validate_ages(ages: Iterable[int]) -> tuple[int, ...]:
 class PortraitGenerator:
     """Load SAM once and serialize requests that share the same model."""
 
-    def __init__(self, weights_dir: Path | None = None, device: str | None = None):
+    def __init__(
+        self,
+        weights_dir: Path | None = None,
+        device: str | None = None,
+        *,
+        mode: str | None = None,
+        batch_size: int | None = None,
+    ):
         self._weights_dir = weights_dir
         self._requested_device = device
+        self.mode = mode if mode is not None else os.environ.get("AGE_PORTRAIT_MODE", DEFAULT_INFERENCE_MODE)
+        if self.mode not in INFERENCE_MODES:
+            raise ValueError(f"mode must be one of {', '.join(INFERENCE_MODES)}")
+        if batch_size is None:
+            try:
+                batch_size = int(os.environ.get("AGE_PORTRAIT_BATCH_SIZE", DEFAULT_BATCH_SIZE))
+            except ValueError as exc:
+                raise ValueError("AGE_PORTRAIT_BATCH_SIZE must be an integer from 1 to 6") from exc
+        if type(batch_size) is not int or not 1 <= batch_size <= len(TARGET_AGES):
+            raise ValueError("batch_size must be an integer from 1 to 6")
+        self.batch_size = batch_size
         self._lock = Lock()
         self._face_tools = None
         self._sam = None
@@ -133,7 +158,37 @@ class PortraitGenerator:
         except Exception as exc:
             raise PortraitError("INFERENCE_FAILED") from exc
 
-    def generate_ages(self, image: Image.Image, ages: Iterable[int] = TARGET_AGES) -> dict[int, Image.Image]:
+    def _infer_groups(self, source, targets, torch, device, net, age_transform):
+        if self.mode == "baseline":
+            for age in targets:
+                inputs = age_transform(age)(source).unsqueeze(0).to(device)
+                yield (age,), net(inputs, resize=False, randomize_noise=False)
+            return
+
+        # Match SAM's latent composition. Only the pretrained RGB encoder is age-independent.
+        base = None
+        if net.opts.start_from_latent_avg:
+            base = net.latent_avg
+        elif net.opts.start_from_encoded_w_plus:
+            rgb = source.unsqueeze(0).contiguous().to(device)
+            base = net.pretrained_encoder(rgb) + net.latent_avg
+
+        size = self.batch_size if self.mode == "batched" else 1
+        for offset in range(0, len(targets), size):
+            group = targets[offset:offset + size]
+            inputs = torch.stack([age_transform(age)(source) for age in group]).to(device)
+            codes = net.encoder(inputs)
+            if base is not None:
+                codes = codes + base
+            yield group, net(codes, input_code=True, input_is_full=True, resize=False, randomize_noise=False)
+
+    def generate_ages(
+        self,
+        image: Image.Image,
+        ages: Iterable[int] = TARGET_AGES,
+        *,
+        timings: dict[str, float] | None = None,
+    ) -> dict[int, Image.Image]:
         targets = _validate_ages(ages)
         if not isinstance(image, Image.Image):
             raise PortraitError("INVALID_IMAGE")
@@ -143,28 +198,47 @@ class PortraitGenerator:
             raise PortraitError("INVALID_IMAGE") from exc
 
         with self._lock:
-            aligned = self._align(rgb)
-            torch, device, net, age_transform = self._load_sam()
+            alignment_started = perf_counter() if timings is not None else 0.0
+            try:
+                aligned = self._align(rgb)
+            finally:
+                rgb.close()
+            alignment_seconds = perf_counter() - alignment_started if timings is not None else 0.0
             try:
                 import numpy as np
 
+                torch, device, net, age_transform = self._load_sam()
+                measured = StageTimings(torch, device) if timings is not None else None
+                network = measured.network(net) if measured else nullcontext()
                 # SAM receives RGB in [-1, 1] plus its official target-age channel.
                 source = torch.from_numpy(np.array(aligned)).permute(2, 0, 1).float().div_(127.5).sub_(1)
                 results = {}
-                with torch.inference_mode():
-                    for age in targets:
-                        inputs = age_transform(age)(source).unsqueeze(0).to(device)
-                        output = net(inputs, resize=False, randomize_noise=False)[0]
-                        pixels = output.permute(1, 2, 0).add(1).div(2).clamp(0, 1).mul(255)
-                        results[age] = Image.fromarray(pixels.to(dtype=torch.uint8, device="cpu").numpy())
+                with network, torch.inference_mode():
+                    for group, output in self._infer_groups(source, targets, torch, device, net, age_transform):
+                        with (measured.measure("rendering") if measured else nullcontext()):
+                            pixels = output.permute(0, 2, 3, 1).add(1).div(2).clamp(0, 1).mul(255)
+                            arrays = pixels.to(dtype=torch.uint8, device="cpu").numpy()
+                            results.update((age, Image.fromarray(array)) for age, array in zip(group, arrays, strict=True))
+                if measured:
+                    timings.update(alignment_seconds=alignment_seconds, **measured.seconds())
                 return results
+            except PortraitError:
+                raise
             except Exception as exc:
                 raise PortraitError("INFERENCE_FAILED") from exc
+            finally:
+                aligned.close()
 
 
-_generator = PortraitGenerator()
+_generator_init_lock = Lock()
+_generator = None
 
 
 def generate_ages(image: Image.Image, ages: Iterable[int] = TARGET_AGES) -> dict[int, Image.Image]:
     """Generate ordered, age-keyed 1024 × 1024 PIL RGB images from one portrait."""
+    global _generator
+
+    with _generator_init_lock:
+        if _generator is None:
+            _generator = PortraitGenerator()
     return _generator.generate_ages(image, ages)
