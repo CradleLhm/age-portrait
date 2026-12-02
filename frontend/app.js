@@ -1,247 +1,312 @@
-const TARGET_AGES = [15, 25, 35, 45, 55, 65];
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const POLL_INTERVAL_MS = 500;
-const TASK_TIMEOUT_MS = 90_000;
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const JPEG_SIGNATURE = [0xff, 0xd8, 0xff];
+"use strict";
 
-const input = document.querySelector('#portrait-input');
-const dropZone = document.querySelector('#drop-zone');
-const uploadEmpty = document.querySelector('#upload-empty');
-const originalImage = document.querySelector('#original-image');
-const fileName = document.querySelector('#file-name');
-const fileError = document.querySelector('#file-error');
-const chooseButton = document.querySelector('#choose-photo');
-const removeButton = document.querySelector('#remove-photo');
-const generateButton = document.querySelector('#generate');
-const generationError = document.querySelector('#generation-error');
-const results = document.querySelector('#results');
-const resultStatus = document.querySelector('#result-status');
-const ageTemplate = document.querySelector('#age-card');
+const ages = [15, 25, 35, 45, 55, 65];
+const maxFileSize = 10 * 1024 * 1024;
+const maxImagePixels = 24_000_000;
+const byId = (id) => document.getElementById(id);
+const dropZone = byId("drop-zone");
+const fileInput = byId("file-input");
+const chooseFile = byId("choose-file");
+const replaceFile = byId("replace-file");
+const uploadPreview = byId("upload-preview");
+const generateButton = byId("generate-button");
+const generateLabel = byId("generate-label");
+const spinner = generateButton.querySelector(".spinner");
+const statusNote = byId("studio-status");
+const resultsSection = byId("results");
+const resultsGrid = byId("results-grid");
+const dialog = byId("image-dialog");
 
-const ageCards = TARGET_AGES.map((age) => {
-  const item = ageTemplate.content.firstElementChild.cloneNode(true);
-  const image = item.querySelector('img');
-  item.querySelector('strong').textContent = age;
-  results.append(item);
-  return {
-    age,
-    image,
-    empty: item.querySelector('.result-empty'),
-    label: item.querySelector('.placeholder-label'),
-  };
+let file = null;
+let previewUrl = "";
+let previewRevision = 0;
+let busy = false;
+let currentResults = [];
+let activeResult = 0;
+
+function showStatus(message, kind = "") {
+  statusNote.textContent = message;
+  statusNote.classList.toggle("is-error", kind === "error");
+  statusNote.classList.toggle("is-success", kind === "success");
+}
+
+function setBusy(isBusy) {
+  busy = isBusy;
+  generateButton.disabled = isBusy || !file;
+  chooseFile.disabled = isBusy;
+  replaceFile.disabled = isBusy;
+  fileInput.disabled = isBusy;
+  spinner.hidden = !isBusy;
+  generateLabel.textContent = isBusy ? "正在生成人像" : "生成六张人像";
+}
+
+function clearResults() {
+  resultsSection.hidden = true;
+  resultsGrid.replaceChildren();
+  byId("download-all").removeAttribute("href");
+  currentResults = [];
+}
+
+function showPreview(show) {
+  byId("drop-content").hidden = show;
+  byId("preview-content").hidden = !show;
+  dropZone.classList.toggle("has-photo", show);
+}
+
+async function selectFile(candidate) {
+  const revision = ++previewRevision;
+  file = null;
+  clearResults();
+  setBusy(false);
+  showPreview(false);
+  uploadPreview.removeAttribute("src");
+  if (previewUrl) {
+    URL.revokeObjectURL(previewUrl);
+    previewUrl = "";
+  }
+
+  if (!candidate || (candidate.type ? !["image/jpeg", "image/png"].includes(candidate.type)
+    : !/\.(jpe?g|png)$/i.test(candidate.name))) {
+    showStatus("请选择一张 JPG 或 PNG 照片。", "error");
+    return;
+  }
+  if (candidate.size > maxFileSize) {
+    showStatus("照片超过 10 MB，请缩小后再上传。", "error");
+    return;
+  }
+
+  showStatus("正在读取照片…");
+  const nextUrl = URL.createObjectURL(candidate);
+  previewUrl = nextUrl;
+  uploadPreview.src = nextUrl;
+  try {
+    await uploadPreview.decode();
+  } catch {
+    if (revision === previewRevision) {
+      URL.revokeObjectURL(nextUrl);
+      previewUrl = "";
+      uploadPreview.removeAttribute("src");
+      showStatus("这张照片无法读取，请换一张试试。", "error");
+    }
+    return;
+  }
+  if (revision !== previewRevision) return;
+  if (uploadPreview.naturalWidth * uploadPreview.naturalHeight > maxImagePixels) {
+    URL.revokeObjectURL(nextUrl);
+    previewUrl = "";
+    uploadPreview.removeAttribute("src");
+    showStatus("照片超过 2400 万像素，请缩小尺寸后再上传。", "error");
+    return;
+  }
+  file = candidate;
+  showPreview(true);
+  setBusy(false);
+  showStatus("照片已就绪，可以生成六个目标年龄。");
+}
+
+chooseFile.addEventListener("click", () => fileInput.click());
+replaceFile.addEventListener("click", () => fileInput.click());
+fileInput.addEventListener("change", () => {
+  if (fileInput.files.length) void selectFile(fileInput.files[0]);
+  fileInput.value = "";
 });
 
-let selectedPhoto = null;
-let selection = 0;
-let activeRequest = null;
+for (const eventName of ["dragenter", "dragover"]) {
+  dropZone.addEventListener(eventName, (event) => {
+    if (!event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = busy ? "none" : "copy";
+    if (!busy) dropZone.classList.add("is-dragging");
+  });
+}
+dropZone.addEventListener("dragleave", (event) => {
+  if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove("is-dragging");
+});
+dropZone.addEventListener("drop", (event) => {
+  event.preventDefault();
+  dropZone.classList.remove("is-dragging");
+  if (busy || !event.dataTransfer.files.length) return;
+  if (event.dataTransfer.files.length !== 1) {
+    showStatus("每次请选择一张照片。", "error");
+    return;
+  }
+  void selectFile(event.dataTransfer.files[0]);
+});
 
-function renderResults(entries = [], placeholder = false) {
-  const urls = new Map(entries.map(({ age, url }) => [age, url]));
-  for (const card of ageCards) {
-    const url = urls.get(card.age);
-    if (url) {
-      card.image.alt = placeholder ? `${card.age} 岁卡片的原图占位预览` : `${card.age} 岁人像`;
-      card.image.src = url;
-    } else {
-      card.image.removeAttribute('src');
+async function requestJson(path, options = {}) {
+  const response = await fetch(path, { cache: "no-store", ...options });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error?.message || `请求失败（HTTP ${response.status}）。`);
+  return data;
+}
+
+const sleep = (delay) => new Promise((resolve) => window.setTimeout(resolve, delay));
+
+async function waitForTask(taskId) {
+  const deadline = Date.now() + 180000;
+  let droppedPolls = 0;
+  showStatus("已提交，等待模型处理…");
+  while (Date.now() < deadline) {
+    await sleep(650);
+    let task;
+    try {
+      task = await requestJson(`/api/tasks/${encodeURIComponent(taskId)}`);
+      droppedPolls = 0;
+    } catch (error) {
+      if (!(error instanceof TypeError) || ++droppedPolls > 3) throw error;
+      showStatus("连接短暂中断，正在重新获取进度…");
+      continue;
     }
-    card.image.hidden = !url;
-    card.label.hidden = !url || !placeholder;
-    card.empty.hidden = Boolean(url);
+    if (task.status === "completed") return task;
+    if (task.status === "failed") throw new Error(task.error?.message || "模型未能完成生成。");
+    if (task.status === "processing") showStatus("模型正在生成六张人像，请稍等…");
+    else if (task.status !== "queued") throw new Error("暂时无法读取生成进度，请重试。");
   }
-  resultStatus.textContent = entries.length ? `已显示 ${entries.length} 张${placeholder ? '占位图' : '结果图'}` : '等待生成';
-  resultStatus.classList.toggle('has-results', entries.length > 0);
+  throw new Error("等待时间较长，请稍后重新尝试。");
 }
 
-function clearPhoto() {
-  activeRequest?.abort();
-  activeRequest = null;
-  originalImage.hidden = true;
-  originalImage.removeAttribute('src');
-  uploadEmpty.hidden = false;
-  dropZone.classList.remove('has-image');
-  fileName.hidden = true;
-  fileName.textContent = '';
-  fileError.textContent = '';
-  generationError.textContent = '';
-  removeButton.hidden = true;
-  chooseButton.textContent = '选择照片';
-  generateButton.disabled = true;
-  generateButton.textContent = '生成预览';
-  renderResults();
-  if (selectedPhoto) {
-    URL.revokeObjectURL(selectedPhoto.url);
-    selectedPhoto = null;
-  }
-}
-
-async function readImageType(file) {
-  const header = new Uint8Array(await file.slice(0, PNG_SIGNATURE.length).arrayBuffer());
-  if (PNG_SIGNATURE.every((byte, index) => header[index] === byte)) return 'image/png';
-  if (JPEG_SIGNATURE.every((byte, index) => header[index] === byte)) return 'image/jpeg';
-  return null;
-}
-
-async function selectPhoto(files) {
-  if (files.length === 0) return;
-  const request = ++selection;
-  clearPhoto();
-
-  if (files.length !== 1) {
-    fileError.textContent = '每次只处理一张照片，请重新选择。';
-    return;
-  }
-  const file = files[0];
-  if (file.size > MAX_IMAGE_BYTES) {
-    fileError.textContent = '照片超过 10 MB，请压缩后重新选择。';
-    return;
-  }
-
-  fileName.textContent = '正在读取照片…';
-  fileName.hidden = false;
-  let candidateUrl;
+generateButton.addEventListener("click", async () => {
+  if (busy || !file) return;
+  setBusy(true);
+  clearResults();
+  showStatus("正在上传照片…");
   try {
-    const type = await readImageType(file);
-    if (request !== selection) return;
-    if (!type) {
-      fileName.hidden = true;
-      fileError.textContent = '请选择有效的 JPG 或 PNG 照片。';
-      return;
-    }
-
-    candidateUrl = URL.createObjectURL(file.slice(0, file.size, type));
-    const image = new Image();
-    image.src = candidateUrl;
-    await image.decode();
-    if (request !== selection) {
-      URL.revokeObjectURL(candidateUrl);
-      return;
-    }
-  } catch {
-    if (candidateUrl) URL.revokeObjectURL(candidateUrl);
-    if (request === selection) {
-      fileName.hidden = true;
-      fileError.textContent = '无法读取这张照片，请换一张清晰的 JPG 或 PNG。';
-    }
-    return;
-  }
-
-  selectedPhoto = { file, url: candidateUrl };
-  originalImage.src = candidateUrl;
-  originalImage.hidden = false;
-  uploadEmpty.hidden = true;
-  dropZone.classList.add('has-image');
-  fileName.textContent = file.name;
-  removeButton.hidden = false;
-  chooseButton.textContent = '更换照片';
-  generateButton.disabled = false;
-}
-
-async function requestJson(url, options) {
-  let response;
-  try {
-    response = await fetch(url, options);
-  } catch {
-    options.signal.throwIfAborted();
-    throw new Error('无法连接本机服务，请确认服务已启动。');
-  }
-
-  const payload = await response.json().catch(() => null);
-  options.signal.throwIfAborted();
-  if (!response.ok) {
-    throw new Error(payload?.error?.message ?? `请求失败（HTTP ${response.status}），请重试。`);
-  }
-  if (!payload) throw new Error('服务没有返回有效数据，请重试。');
-  return payload;
-}
-
-async function waitForResults(task, signal) {
-  const taskId = task.task_id;
-  if (typeof taskId !== 'string' || !taskId) throw new Error('服务没有返回任务编号，请重试。');
-
-  while (true) {
-    if (task.status === 'completed') return task;
-    if (task.status === 'failed') throw new Error(task.error?.message ?? '未能生成预览，请重试。');
-    if (task.status !== 'queued' && task.status !== 'processing') {
-      throw new Error('服务返回了无法识别的任务状态，请重试。');
-    }
-
-    resultStatus.textContent = task.status === 'queued' ? '等待处理' : '正在生成预览';
-    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
-    signal.throwIfAborted();
-    task = await requestJson(`/api/tasks/${encodeURIComponent(taskId)}`, { signal });
-  }
-}
-
-async function generatePreview() {
-  if (!selectedPhoto || activeRequest) return;
-  renderResults();
-  generationError.textContent = '';
-  if (location.protocol === 'file:') {
-    generationError.textContent = '请先启动本机服务，再用服务地址打开网页（启动方式见 README）。';
-    return;
-  }
-
-  const controller = new AbortController();
-  activeRequest = controller;
-  const { signal } = controller;
-  const timer = setTimeout(() => controller.abort(new Error('等待生成超时，请重试。')), TASK_TIMEOUT_MS);
-  generateButton.disabled = true;
-  generateButton.textContent = '处理中…';
-  resultStatus.textContent = '正在上传照片';
-
-  const body = new FormData();
-  body.append('image', selectedPhoto.file);
-  try {
-    const accepted = await requestJson('/api/generate', { method: 'POST', body, signal });
-    const finished = await waitForResults(accepted, signal);
-    signal.throwIfAborted();
-    if (!Array.isArray(finished.results) || finished.results.length !== TARGET_AGES.length ||
-        !TARGET_AGES.every((age) => finished.results.some((entry) => entry?.age === age && typeof entry.url === 'string' && entry.url))) {
-      throw new Error('服务返回的年龄结果不完整，请重试。');
-    }
-    renderResults(finished.results, finished.placeholder === true);
+    const form = new FormData();
+    form.set("image", file);
+    const initial = await requestJson("/api/generate", { method: "POST", body: form });
+    if (!initial.task_id) throw new Error("服务未返回任务编号，请重试。");
+    const result = await waitForTask(initial.task_id);
+    renderResults(result);
+    showStatus("已生成六张人像。", "success");
+    byId("results-title").focus({ preventScroll: true });
+    resultsSection.scrollIntoView({ block: "start" });
   } catch (error) {
-    if (activeRequest !== controller) return;
-    resultStatus.textContent = '生成失败';
-    generationError.textContent = error.message || '未能生成预览，请重试。';
+    const message = error instanceof TypeError ? "无法连接到模型服务，请确认服务正在运行。" : error.message;
+    showStatus(message, "error");
   } finally {
-    clearTimeout(timer);
-    if (activeRequest === controller) {
-      activeRequest = null;
-      generateButton.disabled = false;
-      generateButton.textContent = '生成预览';
-    }
+    setBusy(false);
   }
+});
+
+function renderResults(payload) {
+  const byAge = new Map((payload.results ?? []).map((result) => [result.age, result]));
+  if (!payload.zip_url || byAge.size !== ages.length || ages.some((age) => !byAge.get(age)?.url)) {
+    throw new Error("服务返回的年龄结果不完整，请重试。");
+  }
+
+  const cards = document.createDocumentFragment();
+  currentResults = ages.map((age) => byAge.get(age));
+  currentResults.forEach((result, index) => {
+    const card = document.createElement("article");
+    card.className = "result-card";
+    const imageButton = document.createElement("button");
+    imageButton.className = "result-image-button";
+    imageButton.type = "button";
+    imageButton.setAttribute("aria-label", `查看 ${result.age} 岁大图`);
+    imageButton.addEventListener("click", () => {
+      updateDialog(index);
+      dialog.showModal();
+    });
+    const image = document.createElement("img");
+    image.width = 1024;
+    image.height = 1024;
+    image.alt = `${result.age} 岁模拟人像`;
+    image.src = result.url;
+    imageButton.append(image);
+
+    const meta = document.createElement("div");
+    meta.className = "result-meta";
+    const age = document.createElement("strong");
+    age.textContent = `${result.age} 岁`;
+    const download = document.createElement("a");
+    download.className = "mini-button";
+    download.href = result.download_url || result.url;
+    download.download = `${result.age}.png`;
+    download.textContent = "下载";
+    download.setAttribute("aria-label", `下载 ${result.age} 岁 PNG`);
+    meta.append(age, download);
+    card.append(imageButton, meta);
+    cards.append(card);
+  });
+  resultsGrid.replaceChildren(cards);
+  const zip = byId("download-all");
+  zip.href = payload.zip_url;
+  zip.download = "age-portraits.zip";
+  resultsSection.hidden = false;
 }
 
-chooseButton.addEventListener('click', () => input.click());
-input.addEventListener('change', () => {
-  const files = Array.from(input.files);
-  input.value = '';
-  selectPhoto(files);
+function updateDialog(index) {
+  const length = currentResults.length;
+  activeResult = (index + length) % length;
+  const result = currentResults[activeResult];
+  const image = byId("dialog-image");
+  image.alt = `${result.age} 岁模拟人像`;
+  image.src = result.url;
+  byId("image-dialog-title").textContent = `${result.age} 岁模拟人像`;
+  const download = byId("download-current");
+  download.href = result.download_url || result.url;
+  download.download = `${result.age}.png`;
+}
+
+byId("previous-result").addEventListener("click", () => updateDialog(activeResult - 1));
+byId("next-result").addEventListener("click", () => updateDialog(activeResult + 1));
+dialog.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+    event.preventDefault();
+    updateDialog(activeResult + (event.key === "ArrowLeft" ? -1 : 1));
+  }
+});
+dialog.addEventListener("click", (event) => {
+  if (event.target === dialog) dialog.close();
 });
 
-dropZone.addEventListener('dragover', (event) => {
-  if (!event.dataTransfer.types.includes('Files')) return;
-  event.preventDefault();
-  event.dataTransfer.dropEffect = 'copy';
-  dropZone.classList.add('is-dragging');
-});
-dropZone.addEventListener('dragleave', (event) => {
-  if (!dropZone.contains(event.relatedTarget)) dropZone.classList.remove('is-dragging');
-});
-dropZone.addEventListener('drop', (event) => {
-  event.preventDefault();
-  dropZone.classList.remove('is-dragging');
-  selectPhoto(Array.from(event.dataTransfer.files));
-});
+const exampleButtons = [...document.querySelectorAll(".example-controls button")];
+const demoGenerated = byId("demo-generated");
+const demoOriginal = byId("demo-original");
+let exampleRevision = 0;
 
-removeButton.addEventListener('click', () => {
-  ++selection;
-  clearPhoto();
-  chooseButton.focus();
-});
+function noteMissingExample() {
+  byId("example-missing").hidden = false;
+  for (const button of exampleButtons) button.disabled = true;
+}
 
-generateButton.addEventListener('click', generatePreview);
+function watchImage(image, onMissing) {
+  const hide = () => { image.hidden = true; onMissing(); };
+  image.addEventListener("error", hide);
+  if (image.complete && !image.naturalWidth) hide();
+}
+
+watchImage(demoOriginal, noteMissingExample);
+watchImage(demoGenerated, noteMissingExample);
+const heroVisual = document.querySelector(".hero-visual");
+for (const image of heroVisual.querySelectorAll("img")) {
+  watchImage(image, () => {
+    heroVisual.classList.add("assets-unavailable");
+    heroVisual.setAttribute("aria-label", "三个目标年龄");
+    heroVisual.querySelector(".hero-caption").textContent = "目标年龄";
+  });
+}
+
+for (const button of exampleButtons) {
+  button.addEventListener("click", async () => {
+    if (button.getAttribute("aria-pressed") === "true") {
+      ++exampleRevision;
+      return;
+    }
+    const revision = ++exampleRevision;
+    const age = button.dataset.age;
+    const next = new Image();
+    next.src = `assets/portrait-${age}.webp`;
+    try {
+      await next.decode();
+    } catch {
+      if (revision === exampleRevision) noteMissingExample();
+      return;
+    }
+    if (revision !== exampleRevision) return;
+    demoGenerated.src = next.src;
+    demoGenerated.alt = `${age} 岁模拟人像`;
+    byId("demo-target").textContent = `${age} 岁模拟`;
+    for (const choice of exampleButtons) choice.setAttribute("aria-pressed", String(choice === button));
+  });
+}
